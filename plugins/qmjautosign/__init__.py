@@ -1,8 +1,9 @@
 """
-阡陌居签到插件 (QmjSign)
-版本: 1.2.7
+阡陌居自动签到插件 (QmjAutoSign)
+版本: 1.3.0
 源自: 基于 QD 签到模板实现
 更新历史:
+- v1.3.0: 启用独立插件 ID (QmjAutoSign) 与目录 (qmjautosign)，名称调整为「阡陌居自动签到」，远程命令调整为 /qmjautosign_sign 与 /qmjautosign_clear，彻底与第三方同名插件区分；内置首次初始化从旧版 qmjsign 自动无损迁移配置与签到历史。
 - v1.2.7: 规范插件源自于 QD 签到模板，移除历史无关依赖与表述；优化五大核心财产指标与自适应排版。
 - v1.2.6: 修正 Discuz! 积分体系认知偏差，移除虚构且恒为空的“总积分”卡片，统一为真实的五项财产指标（铜币、威望、贡献、发书数、综合积分），优化五列自适应均分排版与通知模板。
 - v1.2.5: 恢复并规范插件图标为完整的 HTTPS 原始链接，修复因相对文件名导致 MoviePilot 回退显示默认拼图占位符的问题。
@@ -136,21 +137,21 @@ _SECURITY_QUESTIONS = [
 ]
 
 
-class qmjsign(_PluginBase):
+class QmjAutoSign(_PluginBase):
     # 插件名称
-    plugin_name = "阡陌居签到"
+    plugin_name = "阡陌居自动签到"
     # 插件描述
     plugin_desc = "自动完成阡陌居每日签到与威望红包，支持账号密码自动登录更新Cookie、失败重试与历史记录"
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/Agonie0v0/MoviePilot-Plugins/main/icons/qmj.png"
     # 插件版本
-    plugin_version = "1.2.7"
+    plugin_version = "1.3.0"
     # 插件作者
     plugin_author = "Agonie"
     # 作者主页
     author_url = "https://github.com/Agonie0v0"
     # 插件配置项ID前缀
-    plugin_config_prefix = "qmjsign_"
+    plugin_config_prefix = "qmjautosign_"
     # 加载顺序
     plugin_order = 1
     # 可使用的用户级别
@@ -178,12 +179,77 @@ class qmjsign(_PluginBase):
     _scheduler: Optional[BackgroundScheduler] = None
     _current_trigger_type: Optional[str] = None
 
+    def _migrate_from_legacy_qmjsign(self, config: Optional[dict]) -> Optional[dict]:
+        """首次从旧版 qmjsign 升级到 QmjAutoSign 时，一次性无损迁移配置与签到历史。"""
+        try:
+            if self.get_data("migrated_from_qmjsign"):
+                return config
+        except Exception:
+            return config
+
+        migrated_any = False
+
+        # 1. 迁移签到历史与财富统计（仅在当前插件尚无数据时迁移）
+        try:
+            if not self.get_data("sign_history"):
+                legacy_history = self.get_data("sign_history", plugin_id="qmjsign")
+                if isinstance(legacy_history, list) and legacy_history:
+                    self.save_data("sign_history", legacy_history)
+                    migrated_any = True
+            if not self.get_data("last_credits_overview"):
+                legacy_overview = self.get_data("last_credits_overview", plugin_id="qmjsign")
+                if isinstance(legacy_overview, dict) and legacy_overview:
+                    self.save_data("last_credits_overview", legacy_overview)
+                    migrated_any = True
+            if not self.get_data("last_sign_date"):
+                legacy_last_date = self.get_data("last_sign_date", plugin_id="qmjsign")
+                if legacy_last_date:
+                    self.save_data("last_sign_date", legacy_last_date)
+                    migrated_any = True
+        except TypeError:
+            return config
+        except Exception as e:
+            logger.warning(f"QmjAutoSign 迁移旧版 qmjsign 历史数据失败，已忽略: {str(e)}")
+
+        # 2. 迁移配置（仅在当前插件尚未配置核心字段时迁移）
+        has_own_config = bool(
+            isinstance(config, dict)
+            and any(config.get(k) for k in ("enabled", "cookie", "username", "password", "proxy"))
+        )
+        if not has_own_config:
+            try:
+                get_config = getattr(self, "get_config", None)
+                legacy_cfg = get_config(plugin_id="qmjsign") if callable(get_config) else None
+                if isinstance(legacy_cfg, dict) and any(
+                    legacy_cfg.get(k) for k in ("enabled", "cookie", "username", "password", "proxy", "cron")
+                ):
+                    migrated_cfg = dict(legacy_cfg)
+                    migrated_cfg["onlyonce"] = False
+                    migrated_cfg["clear_history"] = False
+                    self.update_config(migrated_cfg)
+                    config = migrated_cfg
+                    migrated_any = True
+            except TypeError:
+                pass
+            except Exception as e:
+                logger.warning(f"QmjAutoSign 迁移旧版 qmjsign 配置失败，已忽略: {str(e)}")
+
+        try:
+            self.save_data("migrated_from_qmjsign", True)
+        except Exception:
+            pass
+
+        if migrated_any:
+            logger.info("已自动从旧版 qmjsign 无损迁移配置与签到历史至 QmjAutoSign")
+        return config
+
     def init_plugin(self, config: dict = None):
         # 停止现有任务
         self.stop_service()
 
-        logger.info("============= qmjsign 初始化 =============")
+        logger.info("============= QmjAutoSign 初始化 =============")
         try:
+            config = self._migrate_from_legacy_qmjsign(config)
             if config:
                 # 清空历史记录指令检查
                 if config.get("clear_history"):
@@ -208,7 +274,7 @@ class qmjsign(_PluginBase):
                 self._timeout = int(config.get("timeout", 20))
 
                 logger.info(
-                    f"qmjsign 配置已载入: enabled={self._enabled}, notify={self._notify}, "
+                    f"QmjAutoSign 配置已载入: enabled={self._enabled}, notify={self._notify}, "
                     f"cron={self._cron}, max_retries={self._max_retries}, "
                     f"has_account={bool(self._username and self._password)}, "
                     f"has_cookie={bool(self._cookie)}, draw_prestige={self._draw_prestige_enabled}, "
@@ -226,7 +292,7 @@ class qmjsign(_PluginBase):
                     func=self.sign,
                     trigger='date',
                     run_date=datetime.now(tz=pytz.timezone(settings.TZ)) + timedelta(seconds=3),
-                    name="阡陌居签到"
+                    name="阡陌居自动签到"
                 )
                 self._onlyonce = False
                 self._sync_config(onlyonce=False)
@@ -237,7 +303,7 @@ class qmjsign(_PluginBase):
                     self._scheduler.start()
 
         except Exception as e:
-            logger.error(f"qmjsign 初始化错误: {str(e)}", exc_info=True)
+            logger.error(f"QmjAutoSign 初始化错误: {str(e)}", exc_info=True)
 
     def _sync_config(self, onlyonce: bool = False):
         """同步更新插件配置到持久化存储"""
@@ -261,7 +327,7 @@ class qmjsign(_PluginBase):
                 "clear_history": False
             })
         except Exception as e:
-            logger.warning(f"qmjsign 更新配置失败: {str(e)}")
+            logger.warning(f"QmjAutoSign 更新配置失败: {str(e)}")
 
     def _get_session(self) -> requests.Session:
         """创建配置好的 requests.Session"""
@@ -1119,8 +1185,8 @@ class qmjsign(_PluginBase):
         if self._enabled and self._cron:
             logger.info(f"注册定时服务: {self._cron}")
             return [{
-                "id": "qmjsign",
-                "name": "阡陌居签到",
+                "id": "QmjAutoSign",
+                "name": "阡陌居自动签到",
                 "trigger": CronTrigger.from_crontab(self._cron),
                 "func": self.sign,
                 "kwargs": {}
@@ -1636,7 +1702,7 @@ class qmjsign(_PluginBase):
                             {
                                 'component': 'div',
                                 'props': {'class': 'text-caption text-disabled text-right mt-2'},
-                                'text': '💡 提示：如需清空历史记录，可在插件设置中勾选【清空历史记录】并点击保存，或发送命令 /qmjsign_clear'
+                                'text': '💡 提示：如需清空历史记录，可在插件设置中勾选【清空历史记录】并点击保存，或发送命令 /qmjautosign_clear'
                             }
                         ]
                     }
@@ -1655,7 +1721,7 @@ class qmjsign(_PluginBase):
                     self._scheduler.shutdown()
                 self._scheduler = None
         except Exception as e:
-            logger.error(f"停止 qmjsign 调度服务失败: {str(e)}")
+            logger.error(f"停止 QmjAutoSign 调度服务失败: {str(e)}")
 
     def _clear_extended_retry_tasks(self):
         try:
@@ -1673,18 +1739,18 @@ class qmjsign(_PluginBase):
             return []
         return [
             {
-                "cmd": "/qmjsign_clear",
+                "cmd": "/qmjautosign_clear",
                 "event": EventType.PluginAction,
-                "desc": "清空阡陌居签到历史记录",
+                "desc": "清空阡陌居自动签到历史记录",
                 "category": "签到",
-                "data": {"action": "qmjsign_clear_history"},
+                "data": {"action": "qmjautosign_clear_history"},
             },
             {
-                "cmd": "/qmjsign_sign",
+                "cmd": "/qmjautosign_sign",
                 "event": EventType.PluginAction,
-                "desc": "立即执行一次阡陌居签到",
+                "desc": "立即执行一次阡陌居自动签到",
                 "category": "签到",
-                "data": {"action": "qmjsign_sign_now"},
+                "data": {"action": "qmjautosign_sign_now"},
             }
         ]
 
@@ -1694,20 +1760,20 @@ class qmjsign(_PluginBase):
         if not event or not event.event_data:
             return
         action = event.event_data.get("action")
-        if action == "qmjsign_clear_history":
+        if action == "qmjautosign_clear_history":
             self.save_data('sign_history', [])
             self.save_data('last_credits_overview', {})
             logger.info("已通过远程命令清空阡陌居签到历史记录")
             self.post_message(
                 channel=event.event_data.get("channel"),
-                title="【🧹 阡陌居签到】",
+                title="【🧹 阡陌居自动签到】",
                 text="已成功清空所有历史签到记录与财富统计缓存！",
                 userid=event.event_data.get("user")
             )
-        elif action == "qmjsign_sign_now":
+        elif action == "qmjautosign_sign_now":
             self.post_message(
                 channel=event.event_data.get("channel"),
-                title="【🚀 阡陌居签到】",
+                title="【🚀 阡陌居自动签到】",
                 text="收到立即签到指令，开始执行签到任务...",
                 userid=event.event_data.get("user")
             )
@@ -1779,7 +1845,3 @@ class qmjsign(_PluginBase):
             except Exception:
                 pass
         return "今天早些时候"
-
-
-# 兼容旧版类名引用
-QmjSign = qmjsign

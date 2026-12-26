@@ -1,4 +1,4 @@
-"""MoviePilot V3 theme-aware UI builders for QmjSign."""
+"""MoviePilot V3 theme-aware UI builders for QmjAutoSign."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -527,7 +527,7 @@ def build_page_view(
     history_days: int = 30,
     now: Optional[datetime] = None,
 ) -> List[dict]:
-    """Build the MoviePilot V3 data dialog view for QmjSign."""
+    """Build the MoviePilot V3 data dialog view for QmjAutoSign."""
     current_dt = now or datetime.now()
     today_prefix = current_dt.strftime("%Y-%m-%d")
 
@@ -567,7 +567,7 @@ def build_page_view(
         size="small",
         **{"prepend-icon": "mdi-refresh", "class": "qmj-refresh-btn", "aria-label": "刷新签到状态"},
     )
-    refresh_btn["events"] = {"click": {"api": "plugin/page/qmjsign", "method": "GET"}}
+    refresh_btn["events"] = {"click": {"api": "plugin/page/QmjAutoSign", "method": "GET"}}
 
     content: List[dict] = [
         _node("style", STYLES),
@@ -737,7 +737,7 @@ def build_page_view(
     content.append(
         _node(
             "p",
-            f"保留最近 {history_days} 天历史 · 如需清空可在配置页打开「清空历史记录」并保存，或发送命令 /qmjsign_clear。",
+            f"保留最近 {history_days} 天历史 · 如需清空可在配置页打开「清空历史记录」并保存，或发送命令 /qmjautosign_clear。",
             **{"class": "qmj-footer"},
         )
     )
@@ -746,7 +746,7 @@ def build_page_view(
 
 
 def _form_toggle(model: str, title: str, hint: str, color: str = "primary", extra_cls: str = "") -> dict:
-    control_id = f"qmjsign-{model}"
+    control_id = f"qmjautosign-{model}"
     cls = "qmj-toggle" + (f" {extra_cls}" if extra_cls else "")
     return _box(
         [
@@ -777,7 +777,7 @@ def _form_field(
     full_width: bool = False,
     **props: Any,
 ) -> dict:
-    control_id = f"qmjsign-{model}"
+    control_id = f"qmjautosign-{model}"
     children: List[dict] = [
         _node("label", label, **{"for": control_id, "class": "qmj-field-label"}),
         _node(
@@ -812,7 +812,7 @@ def _form_section(title: str, description: str, children: List[dict]) -> dict:
 
 
 def build_config_form(security_questions: List[Dict[str, str]]) -> Tuple[List[dict], Dict[str, Any]]:
-    """Build the MoviePilot V3 settings form and default model for QmjSign."""
+    """Build the MoviePilot V3 settings form and default model for QmjAutoSign."""
     help_items = [
         (
             "自动续期 Cookie",
@@ -828,7 +828,7 @@ def build_config_form(security_questions: List[Dict[str, str]]) -> Tuple[List[di
         ),
         (
             "远程快捷命令",
-            "支持通过消息渠道发送 /qmjsign_sign 立即执行一次签到，或发送 /qmjsign_clear 清空历史记录。",
+            "支持通过消息渠道发送 /qmjautosign_sign 立即执行一次签到，或发送 /qmjautosign_clear 清空历史记录。",
         ),
     ]
 

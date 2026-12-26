@@ -72,12 +72,25 @@ class SQLBase(DeclarativeBase):
 class PluginBase:
     def __init__(self):
         self.data, self.messages, self.saved_config = {}, [], None
+        self.other_data, self.other_configs = {}, {}
         self.systemmessage = NS(put=lambda value: self.messages.append(value))
-    def get_data(self, key):
+    def get_data(self, key, plugin_id=None):
+        if plugin_id:
+            return self.other_data.get(plugin_id, {}).get(key)
         return self.data.get(key)
-    def save_data(self, key, value):
+    def save_data(self, key, value, plugin_id=None):
+        if plugin_id:
+            self.other_data.setdefault(plugin_id, {})[key] = value
+            return
         self.data[key] = value
-    def update_config(self, config):
+    def get_config(self, plugin_id=None):
+        if plugin_id:
+            return copy.deepcopy(self.other_configs.get(plugin_id))
+        return copy.deepcopy(self.saved_config)
+    def update_config(self, config, plugin_id=None):
+        if plugin_id:
+            self.other_configs[plugin_id] = copy.deepcopy(config)
+            return True
         self.saved_config = copy.deepcopy(config)
         return True
     def post_message(self, **kwargs):

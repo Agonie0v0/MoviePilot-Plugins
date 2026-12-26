@@ -1,4 +1,4 @@
-"""Unit tests for QmjSign V3 UI builders and legacy history compatibility."""
+"""Unit tests for QmjAutoSign V3 UI builders, legacy migration, and contracts."""
 from __future__ import annotations
 
 import ast
@@ -12,7 +12,7 @@ from types import SimpleNamespace as NS
 
 
 ROOT = Path(__file__).resolve().parents[2]
-QMJ_DIR = ROOT / "plugins.v3" / "qmjsign"
+QMJ_DIR = ROOT / "plugins.v3" / "qmjautosign"
 
 
 def _walk(nodes):
@@ -42,15 +42,32 @@ def _load_plugin_module():
     class _Base:
         def __init__(self):
             self._store = {}
+            self._other_store = {}
+            self._config = None
+            self._other_config = {}
             self.messages = []
 
-        def get_data(self, key):
+        def get_data(self, key, plugin_id=None):
+            if plugin_id:
+                return self._other_store.get(plugin_id, {}).get(key)
             return self._store.get(key)
 
-        def save_data(self, key, value):
+        def save_data(self, key, value, plugin_id=None):
+            if plugin_id:
+                self._other_store.setdefault(plugin_id, {})[key] = value
+                return
             self._store[key] = value
 
-        def update_config(self, cfg):
+        def get_config(self, plugin_id=None):
+            if plugin_id:
+                return self._other_config.get(plugin_id)
+            return self._config
+
+        def update_config(self, cfg, plugin_id=None):
+            if plugin_id:
+                self._other_config[plugin_id] = dict(cfg)
+                return True
+            self._config = dict(cfg)
             return True
 
         def post_message(self, **kwargs):
@@ -144,7 +161,7 @@ def test_page_view_replaces_vtable_and_handles_112_records():
     assert len(items) == ui.MAX_VISIBLE_HISTORY
 
     refresh = next(n for n in nodes if n.get("component") == "VBtn" and n.get("text") == "刷新")
-    assert refresh["events"]["click"] == {"api": "plugin/page/qmjsign", "method": "GET"}
+    assert refresh["events"]["click"] == {"api": "plugin/page/QmjAutoSign", "method": "GET"}
 
     serialized = json.dumps(page, ensure_ascii=False)
     assert "今日已签到" in serialized
@@ -194,8 +211,14 @@ def test_config_form_fields_and_formrender_safety():
 
 def test_plugin_version_manifest_and_contract():
     plugin_mod = _load_plugin_module()
-    plugin = plugin_mod.qmjsign()
-    assert plugin.plugin_version == "3.1.0"
+    assert not hasattr(plugin_mod, "QmjSign")
+    plugin = plugin_mod.QmjAutoSign()
+    assert plugin.plugin_version == "3.2.0"
+    assert plugin.plugin_name == "阡陌居自动签到"
+    assert plugin.plugin_config_prefix == "qmjautosign_"
+
+    cmds = {c["cmd"] for c in plugin.get_command()}
+    assert cmds == {"/qmjautosign_sign", "/qmjautosign_clear"}
 
     form, defaults = plugin.get_form()
     assert form and defaults
@@ -210,13 +233,61 @@ def test_plugin_version_manifest_and_contract():
     res = plugin.clear_history_api()
     assert res.code == 0 and plugin.get_data("sign_history") == []
 
-    # Check manifest version sync across package.v3.json and plugins.v3/qmjsign/package.json.
+    # Check manifest version sync across package.v3.json and plugins.v3/qmjautosign/package.json.
     for manifest_path in (ROOT / "package.v3.json", QMJ_DIR / "package.json"):
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        assert data["qmjsign"]["version"] == plugin.plugin_version
-        assert data["qmjsign"]["v3"] is True and data["qmjsign"]["v2"] is False
-        assert data["qmjsign"]["system_version"].startswith(">=3.1.0")
+        assert "qmjsign" not in data
+        assert data["QmjAutoSign"]["version"] == plugin.plugin_version
+        assert data["QmjAutoSign"]["name"] == plugin.plugin_name
+        assert data["QmjAutoSign"]["v3"] is True and data["QmjAutoSign"]["v2"] is False
+        assert data["QmjAutoSign"]["system_version"].startswith(">=3.1.0")
 
-    # Syntax check both python files.
-    for py_file in (QMJ_DIR / "__init__.py", QMJ_DIR / "ui.py"):
+    # Syntax check both V3 and V2 python files.
+    for py_file in (
+        QMJ_DIR / "__init__.py",
+        QMJ_DIR / "ui.py",
+        ROOT / "plugins.v2" / "qmjautosign" / "__init__.py",
+    ):
         ast.parse(py_file.read_text(encoding="utf-8"))
+
+
+def test_one_time_auto_migration_from_legacy_qmjsign():
+    plugin_mod = _load_plugin_module()
+    plugin = plugin_mod.QmjAutoSign()
+    plugin._other_store["qmjsign"] = {
+        "sign_history": [{"date": "2026-12-26 08:00:00", "status": "签到成功", "coins_gain": "5"}],
+        "last_credits_overview": {"coins_total": "3057", "prestige_total": "210"},
+        "last_sign_date": "2026-12-26 08:00:00",
+    }
+    plugin._other_config["qmjsign"] = {
+        "enabled": True,
+        "username": "alice",
+        "password": "secret",
+        "cookie": "flo1_2132_auth=abc",
+        "cron": "15 8 * * *",
+        "draw_prestige": True,
+        "onlyonce": True,
+        "clear_history": True,
+    }
+
+    # Fresh install initializes with empty config -> should migrate once and clear one-shot flags.
+    plugin.init_plugin(None)
+    assert plugin.get_data("migrated_from_qmjsign") is True
+    assert len(plugin.get_data("sign_history")) == 1
+    assert plugin.get_data("last_credits_overview")["coins_total"] == "3057"
+    assert plugin.get_data("last_sign_date") == "2026-12-26 08:00:00"
+    assert plugin._enabled is True
+    assert plugin._username == "alice"
+    assert plugin._cookie == "flo1_2132_auth=abc"
+    assert plugin._cron == "15 8 * * *"
+    assert plugin._draw_prestige_enabled is True
+    assert plugin._config["onlyonce"] is False
+    assert plugin._config["clear_history"] is False
+    assert plugin.get_service()[0]["id"] == "QmjAutoSign"
+
+    # Subsequent clear_history + reload must NOT re-import legacy qmjsign history.
+    plugin.init_plugin({**plugin._config, "clear_history": True})
+    assert plugin.get_data("sign_history") == []
+    plugin.init_plugin({**plugin._config, "clear_history": False})
+    assert plugin.get_data("sign_history") == []
+    plugin.stop_service()

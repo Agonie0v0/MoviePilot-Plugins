@@ -634,8 +634,8 @@ def test_full_history_search_preview_and_finalizing_are_consistent(h, task):
 
 
 def test_qmj_import_form_history_api_and_message_type(h):
-    p = load_plugin("qmjsign")
-    plugin = p.qmjsign()
+    p = load_plugin("qmjautosign")
+    plugin = p.QmjAutoSign()
     form, defaults = plugin.get_form()
     assert form and defaults
     plugin.save_data("sign_history", [{"date": "2026-10-04"}])
@@ -672,7 +672,7 @@ def test_cleanup_only_counts_confirmed_deletion_and_stop(h, tmp_path, confirmed)
 
 def test_sdk_exports_and_api_signatures_exist_in_pinned_host(h):
     # Import ports are mocked above; check every SDK import against real exports.
-    for plugin_id in ("p115instantwait", "qmjsign", "autocleanunlinkedseed"):
+    for plugin_id in ("p115instantwait", "qmjautosign", "autocleanunlinkedseed"):
         tree = ast.parse((ROOT / "plugins.v3" / plugin_id / "__init__.py").read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module.startswith("app.sdk"):
@@ -725,9 +725,9 @@ def test_real_native_started_step_requires_exact_cloud_evidence(h, task, visible
 
 def test_v3_market_versions_and_old_fallbacks():
     metadata = json.loads((ROOT / "package.v3.json").read_text(encoding="utf-8"))
-    assert set(metadata) == {"P115InstantWait", "qmjsign", "autocleanunlinkedseed"}
+    assert set(metadata) == {"P115InstantWait", "QmjAutoSign", "autocleanunlinkedseed"}
     for plugin_id, item in metadata.items():
-        folder = "p115instantwait" if plugin_id == "P115InstantWait" else plugin_id
+        folder = plugin_id.lower()
         tree = ast.parse((ROOT / "plugins.v3" / folder / "__init__.py").read_text(encoding="utf-8"))
         values = [n.value.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
                   and any(isinstance(t, ast.Name) and t.id == "plugin_version" for t in n.targets)]

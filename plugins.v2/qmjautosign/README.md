@@ -1,4 +1,4 @@
-# 阡陌居自动签到插件 (QmjSign)
+# 阡陌居自动签到插件 (QmjAutoSign)
 
 本插件为 **MoviePilot (MP)** 专用的阡陌居论坛 (`www.1000qm.vip`) 每日自动签到插件，源自于 QD 签到模板实现，提供自动化每日签到、威望红包领取、账号密码自动登录续期 Cookie 等功能。
 
@@ -33,16 +33,16 @@
 
 ### 方式一：直接放入 MoviePilot 插件目录（推荐）
 
-1. 将本项目目录命名为 `qmjsign`（或者把本目录中的 `__init__.py`、`package.json`、`README.md` 等文件拷贝到该文件夹）。
-2. 将 `qmjsign` 文件夹放入 MoviePilot 容器的 plugins 映射目录：
-   - Docker 映射路径一般为：`/path/to/moviepilot/app/plugins/qmjsign`
+1. 将本项目目录命名为 `qmjautosign`（或者把本目录中的 `__init__.py`、`package.json`、`README.md` 等文件拷贝到该文件夹）。
+2. 将 `qmjautosign` 文件夹放入 MoviePilot 容器的 plugins 映射目录：
+   - Docker 映射路径一般为：`/path/to/moviepilot/app/plugins/qmjautosign`
 3. 重启 MoviePilot 或在插件市场中进行重新加载。
 
 ### 方式二：作为个人插件仓库接入
 
 1. 将本项目推送到个人的 GitHub 仓库。
 2. 在 MoviePilot 设置 -> 插件 -> 插件源 中添加你的仓库地址。
-3. 在插件市场中搜索“阡陌居签到”并点击安装。
+3. 在插件市场中搜索“阡陌居自动签到”并点击安装。若此前安装过旧版 `qmjsign`，首次初始化会自动无损迁移原配置与历史记录，确认后卸载旧版即可。
 
 ---
 
@@ -90,7 +90,10 @@
 
 ## 📝 更新历史
 
-### v1.2.7 (当前版本)
+### v1.3.0 (当前 V2 版本)
+- 启用独立插件 ID (`QmjAutoSign`) 与目录 (`qmjautosign`)，名称调整为「阡陌居自动签到」，远程命令调整为 `/qmjautosign_sign` 与 `/qmjautosign_clear`，彻底与第三方同名插件区分；内置首次初始化自动无损迁移旧版 `qmjsign` 的账号配置与签到历史。
+
+### v1.2.7
 - **排版与通知**：完善五项核心财产指标（铜币、威望、贡献、发书数、综合积分）的自适应弹性排版与通知模板，优化版本更新识别。
 
 ### v1.2.6
