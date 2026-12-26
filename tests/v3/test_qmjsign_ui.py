@@ -195,7 +195,7 @@ def test_config_form_fields_and_formrender_safety():
 def test_plugin_version_manifest_and_contract():
     plugin_mod = _load_plugin_module()
     plugin = plugin_mod.qmjsign()
-    assert plugin.plugin_version == "2.1.0"
+    assert plugin.plugin_version == "3.1.0"
 
     form, defaults = plugin.get_form()
     assert form and defaults

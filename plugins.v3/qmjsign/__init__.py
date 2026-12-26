@@ -1,8 +1,9 @@
 """
 阡陌居签到插件 (QmjSign)
-版本: 2.1.0 (MoviePilot V3)
+版本: 3.1.0 (MoviePilot V3)
 源自: 基于 QD 签到模板实现
 更新历史:
+- v3.1.0: 升级 V3 版本号至 3.1.0，规避 MoviePilot V3 市场跨仓库同名异大小写插件合并吞掉更新提示的问题（含 v2.1.0 全部 UI 优化）。
 - v2.1.0: 重构 V3 详情页与配置页为极简中性现代风格：修复失败长报错撑爆表格与行高异常问题，改用紧凑记录列表、纯 CSS 状态筛选、报错按需折叠与深浅主题自适应，同步优化配置页分组与密码框渲染。
 - v2.0.0: 使用 V3 插件 SDK、MessageType 通知和显式 API 输出合同，保留原配置及签到历史。
 - v1.2.7: 规范插件源自于 QD 签到模板，移除历史无关依赖与表述；优化五大核心财产指标与自适应排版。
@@ -155,7 +156,7 @@ class qmjsign(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/Agonie0v0/MoviePilot-Plugins/main/icons/qmj.png"
     # 插件版本
-    plugin_version = "2.1.0"
+    plugin_version = "3.1.0"
     # 插件作者
     plugin_author = "Agonie"
     # 作者主页
