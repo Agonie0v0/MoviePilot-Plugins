@@ -108,7 +108,8 @@ class Harness:
         self.MediaType = ns["MediaType"]
         ns = {**vars(typing), "__name__": "app.schemas.file", "BaseModel": BaseModel, "ConfigDict": ConfigDict,
               "Field": Field, "_field_serializer": field_serializer, "Path": Path, "re": re,
-              "WINDOWS_DRIVE_PATTERN": re.compile(r"^[A-Za-z]:")}
+              "WINDOWS_DRIVE_PATTERN": re.compile(r"^[A-Za-z]:[\\/]"),
+              "_STORAGE_PREFIX_PATTERN": re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*):(.*)$", re.DOTALL)}
         selected("app/schemas/file.py", {"FileURI", "FileItem"}, ns)
         module("app.schemas.file").__dict__.update(ns)
         self.FileItem = ns["FileItem"]
@@ -146,7 +147,47 @@ class Harness:
                 with owner.factory() as db:
                     return owner.History.get_by_transfer_task_id(db, task_id=task_id)
         self.history = HistoryRepository()
+        self.storages = [
+            NS(id="local", type="local", name="本地"),
+            NS(id="u115", type="u115", name="115网盘"),
+        ]
+        class StorageHelper:
+            def get_storagies(self):
+                return list(owner.storages)
+            def get_storage(self, storage):
+                return next((s for s in owner.storages if s.id == storage),
+                            next((s for s in owner.storages if s.type == storage), None))
+            def get_storage_id(self, storage):
+                conf = self.get_storage(storage)
+                return conf.id if conf else storage
+            def get_storage_type(self, storage):
+                conf = self.get_storage(storage)
+                return conf.type if conf else storage
+            def is_same_storage(self, left, right):
+                if left == right:
+                    return True
+                if not left or not right:
+                    return False
+                return self.get_storage_id(left) == self.get_storage_id(right)
+        class StorageModuleCallPolicy:
+            def __init__(self, storage, *, snapshot=None):
+                helper = StorageHelper()
+                self.storage = storage
+                self.storage_id = snapshot.get_id(storage) if snapshot else helper.get_storage_id(storage)
+                self.storage_type = snapshot.get_type(storage) if snapshot else helper.get_storage_type(storage)
+                self.is_primary = helper.get_storage_id(self.storage_type) == self.storage_id
+                self.is_valid = True
+            def reference_scope(self):
+                from contextlib import nullcontext
+                return nullcontext()
+            def bind_operator(self, oper):
+                return oper
+        module("app.application.storage").StorageHelper = StorageHelper
+        module("app.application.storage").StorageModuleCallPolicy = StorageModuleCallPolicy
+        module("app.sdk.services").StorageHelper = StorageHelper
+        self.StorageHelper = StorageHelper
         class Local:
+            schema = "local"
             def get_item_strict(self, path):
                 if not Path(path).exists():
                     return None
@@ -157,7 +198,10 @@ class Harness:
                 Path(item.path).unlink(missing_ok=True)
                 return True
         class U115:
-            pass
+            schema = "u115"
+            def __init__(self, storage_id=None):
+                self.storage = storage_id or "u115"
+                self._storage_id = storage_id
         module("app.modules.filemanager.storages.local").LocalStorage = Local
         module("app.modules.filemanager.storages.u115").U115Pan = U115
         self.Local, self.U115 = Local, U115
@@ -167,16 +211,22 @@ class Harness:
         native_ns = {**vars(typing), "__name__": "app.modules.filemanager.transhandler", "Path": Path,
                      "FileItem": self.FileItem, "TransferInfo": self.Info, "deepcopy": copy.deepcopy,
                      "re": re, "logger": logger, "MediaType": self.MediaType,
+                     "StorageHelper": StorageHelper,
                      "eventmanager": NS(send_event=lambda *a, **kw: None), "ChainEventType": sys.modules["app.schemas.types"].ChainEventType,
                      "TransferInterceptEventData": Data, "TransferOverwriteCheckEventData": Data,
                      "StorageQueryError": type("StorageQueryError", (Exception,), {}),
                      "get_runtime_setting": lambda key: [".mkv", ".mp4"] if key == "RMT_MEDIAEXT" else [],
-                     "MetaInfoPath": lambda _: NS(season=None, episode=None, part=None), **vars(execution)}
+                     "normalize_content_variant_key": lambda value: (str(value).strip().lower() if value else ""),
+                     "MetaInfoPath": lambda _: NS(season=None, episode=None, part=None,
+                                                  begin_season=None, begin_episode=None,
+                                                  end_season=None, end_episode=None,
+                                                  content_variant=None), **vars(execution)}
         native_ns["__name__"] = "app.modules.filemanager.transhandler"
         selected("app/modules/filemanager/transhandler.py", {"TransHandler"}, native_ns)
         self.Handler = native_ns["TransHandler"]
         chain_ns = {**vars(typing), "__name__": "app.chain.transfer", "TransferInfo": self.Info,
-                    "StorageOperSelectionEventData": NS, "ChainEventType": native_ns["ChainEventType"]}
+                    "StorageOperSelectionEventData": NS, "ChainEventType": native_ns["ChainEventType"],
+                    "StorageModuleCallPolicy": StorageModuleCallPolicy}
         selected("app/chain/transfer/plan.py", {"TransferPlanningOwner"}, chain_ns,
                  methods={"_TransferChain__execute_host_transfer_plan", "_TransferChain__select_storage_oper"}, base="object")
         class Chain(chain_ns["TransferPlanningOwner"]):
@@ -236,7 +286,11 @@ class Harness:
         self.bridge = sys.modules[self.plugin.__name__ + ".bridge"]
         self.remote = sys.modules[self.plugin.__name__ + ".remote"]
         self.api = Fake115(self)
-        self.bridge.OpenAPI = lambda *a, **kw: self.api
+        def _fake_open_api(*a, **kw):
+            if kw.get("storage"):
+                self.api.storage = kw["storage"]
+            return self.api
+        self.bridge.OpenAPI = _fake_open_api
         self.bridge.InstantWaitEngine.run = lambda *a, **kw: None
         self.engine = self.bridge.InstantWaitEngine(self.directory, {**self.plugin.DEFAULTS, "retry_delays": [30]})
         self.engine.install()
@@ -248,16 +302,22 @@ class Harness:
         SQLBase.metadata.clear()
         sys.modules.pop("v3_test_history", None)
 
-    def task(self, path, mode="copy", cleanup=None):
+    def task(self, path, mode="copy", cleanup=None, target_storage="u115", storage_identity=None):
         stat = Path(path).stat()
         item = self.FileItem(storage="local", path=str(path), type="file", name=Path(path).name,
                              size=stat.st_size, extension="mkv", modify_time=stat.st_mtime,
                              modify_time_ns=stat.st_mtime_ns, change_time_ns=stat.st_ctime_ns)
+        options = {}
+        if cleanup:
+            options["cleanup_dest_fileitem"] = cleanup
+        if storage_identity:
+            options["_storage_identity"] = storage_identity
         checkpoint = NS(preview=False, skip_reason=None, rejection_error=None, resolved_transfer_type=mode,
-            target_storage="u115", final_target_path="/library/Film.mkv", need_scrape=True, need_notify=True,
-            overwrite_mode="always", planning_input=NS(source_fileitem=item.model_dump(mode="json"),
-                                                       options={"cleanup_dest_fileitem": cleanup} if cleanup else {}),
-            items=[NS(action="transfer", target_storage="u115", target_path="/library/Film.mkv",
+            target_storage=target_storage, final_target_path="/library/Film.mkv", need_scrape=True, need_notify=True,
+            overwrite_mode="always", allows_native_move=lambda storage: storage == item.storage,
+            planning_input=NS(source_fileitem=item.model_dump(mode="json"),
+                              options=options),
+            items=[NS(action="transfer", target_storage=target_storage, target_path="/library/Film.mkv",
                       source_fileitem=item.model_dump(mode="json"))])
         return NS(fileitem=item, admission_task_id=str(time.time_ns()), preview=False, plan_checkpoint=checkpoint,
                   runner=Runner(), meta=NS(), mediainfo=NS(type=self.MediaType.MOVIE))
@@ -279,9 +339,10 @@ class Runner:
 
 
 class Fake115:
-    def __init__(self, h):
+    def __init__(self, h, storage="u115"):
         self.stop = threading.Event()
         self.h, self.files, self.hit = h, {}, False
+        self.storage, self.schema = storage, "u115"
         self.hashes, self.folders, self.moves = {}, [], []
         self.deletes = []
         self.inits = self.uploads = 0
@@ -291,12 +352,12 @@ class Fake115:
         pass
     def get_folder(self, path):
         self.folders.append(str(path))
-        return self.h.FileItem(storage="u115", type="dir", fileid="10", path=str(path).replace("\\", "/"))
+        return self.h.FileItem(storage=self.storage, type="dir", fileid="10", path=str(path).replace("\\", "/"))
     def get_item(self, path):
         path = str(path).replace("\\", "/")
         item = next((f.model_copy() for f in self.files.values() if f.path == path), None)
         if not item and any(str(PurePosixPath(f.path).parent) == path for f in self.files.values()):
-            return self.h.FileItem(storage="u115", type="dir", path=path, fileid="10", name=PurePosixPath(path).name)
+            return self.h.FileItem(storage=self.storage, type="dir", path=path, fileid="10", name=PurePosixPath(path).name)
         return item
     get_item_strict = get_item
     def raw_path(self, path):
@@ -319,7 +380,7 @@ class Fake115:
             assert self.block_release.wait(10)
         if not self.hit:
             raise self.h.remote.NotInstant("未秒传")
-        self.files["123"] = self.h.FileItem(storage="u115", type="file", fileid="123",
+        self.files["123"] = self.h.FileItem(storage=self.storage, type="file", fileid="123",
             path=str(PurePosixPath(folder.path) / name), size=hashes["fingerprint"]["size"], name=name)
         self.hashes["123"] = hashes["sha1"]
         return "123"

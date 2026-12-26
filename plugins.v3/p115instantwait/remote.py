@@ -122,9 +122,11 @@ def check_source(path, expected, stop, hashes=None):
 
 
 class OpenAPI:
-    def __init__(self, backend, item_factory, stop, client=None, close_client=True):
+    def __init__(self, backend, item_factory, stop, client=None, close_client=True, storage=None):
         import httpx
         self.backend, self.item_factory, self.stop = backend, item_factory, stop
+        self.storage = storage or getattr(backend, "storage", None) or "u115"
+        self.schema = getattr(backend, "schema", "u115")
         self.client = client or httpx.Client(timeout=30, follow_redirects=False)
         self._close_client = close_client
         self._allow_negative_cache = True
@@ -320,7 +322,7 @@ class OpenAPI:
         size = info.get("size_byte")
         if size is None and str(info.get("size", "")).isdigit():
             size = int(info["size"])
-        return self.item_factory(storage="u115", fileid=str(info["file_id"]),
+        return self.item_factory(storage=self.storage, fileid=str(info["file_id"]),
             path=p.as_posix(), name=info.get("file_name", p.name), basename=p.stem,
             type="dir" if str(info.get("file_category")) == "0" else "file",
             extension=p.suffix.lstrip("."), size=int(size) if size is not None else None,
@@ -353,7 +355,7 @@ class OpenAPI:
         if any(part in (".mp115-staging", ".mp115-backups") for part in p.parts):
             raise PauseTask("已停用临时目录，不允许将其作为整理目标")
         if p == PurePosixPath("/"):
-            return self.item_factory(storage="u115", type="dir", path="/", fileid="0", name="/")
+            return self.item_factory(storage=self.storage, type="dir", path="/", fileid="0", name="/")
         existing = self.get_item(p)
         if existing:
             if existing.type != "dir":
@@ -371,7 +373,7 @@ class OpenAPI:
         if not info or not info.get("file_id"):
             raise RetryLater("115 创建目录后尚未返回目录 ID")
         _PATH_CACHE.pop((id(self.backend), p.as_posix()), None)
-        return self.item_factory(storage="u115", type="dir", path=p.as_posix(),
+        return self.item_factory(storage=self.storage, type="dir", path=p.as_posix(),
                                  fileid=str(info["file_id"]), name=p.name)
 
     def list(self, folder):
@@ -383,7 +385,7 @@ class OpenAPI:
                 raise RetryLater("115 文件列表格式异常")
             for row in rows:
                 p = PurePosixPath(folder.path) / row["fn"]
-                result.append(self.item_factory(storage="u115", path=str(p), fileid=str(row["fid"]),
+                result.append(self.item_factory(storage=self.storage, path=str(p), fileid=str(row["fid"]),
                     name=row["fn"], basename=p.stem, extension=row.get("ico"), size=row.get("fs"),
                     type="dir" if str(row["fc"]) == "0" else "file", pickcode=row.get("pc")))
             if len(rows) < 1000:
@@ -594,12 +596,17 @@ def resolve_target(api, data):
     return item
 
 
+def _reserve_key(data, api, final):
+    target_storage = data.get("target_storage") or getattr(api, "storage", None) or "u115"
+    return str(final) if target_storage == "u115" else f"{target_storage}:{final}"
+
+
 def prepare_direct(api, store, row, path, data, force, progress=None):
     """Reconcile the final target, then initialize or resume an upload."""
     final = PurePosixPath(data["final_path"])
     if any(part in (".mp115-staging", ".mp115-backups") for part in final.parts):
         raise PauseTask("已停用临时目录，请选择正式整理目标")
-    if not store.reserve_target(row["id"], str(final)):
+    if not store.reserve_target(row["id"], _reserve_key(data, api, final)):
         raise PauseTask("另一个未结束任务占用相同正式目标，请先处理该任务")
     session = data.get("upload_session") or {}
     if hasattr(api, "_allow_negative_cache"):
@@ -718,8 +725,10 @@ def prepare_direct(api, store, row, path, data, force, progress=None):
 
 class DirectStorage:
     """Let MP finalize its native plan using an already verified final object."""
-    def __init__(self, api, store, job, final_path, item, hashes):
+    def __init__(self, api, store, job, final_path, item, hashes, target_storage=None):
         self.api, self.store, self.job = api, store, job
+        self.storage = target_storage or getattr(api, "storage", None) or "u115"
+        self.schema = getattr(api, "schema", "u115")
         self.final_path = PurePosixPath(final_path)
         self.item, self.hashes = item, hashes
         self.error = None
@@ -780,10 +789,12 @@ class DirectStorage:
 
 class NativePlanStorage(DirectStorage):
     """Run MP's actual policy with buffered deletes and a virtual upload result."""
-    def __init__(self, api, store, job, item_factory, source_fileitem):
+    def __init__(self, api, store, job, item_factory, source_fileitem, target_storage=None):
         data = job["payload"]
+        resolved_storage = target_storage or data.get("target_storage") or getattr(api, "storage", None) or "u115"
         super().__init__(api, store, job, data["final_path"], None,
-                         data.get("hashes") or {"fingerprint": data["source_initial"]})
+                         data.get("hashes") or {"fingerprint": data["source_initial"]},
+                         target_storage=resolved_storage)
         self.item_factory = item_factory
         self.deletions = []
         self.upload_planned = False
@@ -795,7 +806,7 @@ class NativePlanStorage(DirectStorage):
             pass  # V3.1 has no staged overwrite contract.
         else:
             self.stage_path, self.backup_path = map(PurePosixPath, build_transfer_overwrite_paths(
-                source=source_fileitem, target_storage="u115", target_path=data["final_path"],
+                source=source_fileitem, target_storage=self.storage, target_path=data["final_path"],
                 transfer_type=data["mode"]))
 
     def get_item(self, path):
@@ -814,7 +825,7 @@ class NativePlanStorage(DirectStorage):
 
     def get_folder(self, path):
         path = PurePosixPath(str(path).replace("\\", "/"))
-        return self.item_factory(storage="u115", type="dir", fileid="0", path=str(path), name=path.name)
+        return self.item_factory(storage=self.storage, type="dir", fileid="0", path=str(path), name=path.name)
 
     def delete(self, item):
         if item.type != "file":
@@ -855,7 +866,7 @@ class NativePlanStorage(DirectStorage):
             self.error = error
             raise
         self.upload_planned = True
-        item = self.item_factory(storage="u115", type="file", fileid="0", path=str(final),
+        item = self.item_factory(storage=self.storage, type="file", fileid="0", path=str(final),
                                  name=final.name, size=self.hashes["fingerprint"]["size"])
         self.changes[final] = item
         return item
@@ -867,7 +878,7 @@ def apply_native_deletions(api, store, row, item_factory, *, only_same_path=Fals
     final = PurePosixPath(data["final_path"])
     if any(part in (".mp115-staging", ".mp115-backups") for part in final.parts):
         raise PauseTask("已停用临时目录，请选择正式整理目标")
-    if not store.reserve_target(row["id"], str(final)):
+    if not store.reserve_target(row["id"], _reserve_key(data, api, final)):
         raise PauseTask("另一个未结束任务占用相同正式目标")
     for saved in data.get("native_deletions", []):
         if saved.get("deleted"):

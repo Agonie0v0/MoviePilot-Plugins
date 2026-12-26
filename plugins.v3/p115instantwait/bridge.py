@@ -42,6 +42,74 @@ def source_key(item):
     return f"{item.storage}:{Path(item.path).resolve()}"
 
 
+def _storage_helper():
+    for mod_name in ("app.sdk.services", "app.application.storage"):
+        try:
+            mod = __import__(mod_name, fromlist=["StorageHelper"])
+            helper_cls = getattr(mod, "StorageHelper", None)
+            if helper_cls is not None:
+                return helper_cls()
+        except Exception:
+            continue
+    return None
+
+
+def _storage_identity(checkpoint=None):
+    planning_input = getattr(checkpoint, "planning_input", None)
+    options = getattr(planning_input, "options", None)
+    identity = options.get("_storage_identity") if isinstance(options, dict) else None
+    return identity if isinstance(identity, dict) else None
+
+
+def _storage_type(storage, checkpoint=None):
+    if not storage:
+        return None
+    if storage == "u115":
+        return "u115"
+    identity = _storage_identity(checkpoint)
+    if identity:
+        types_map = identity.get("types")
+        if isinstance(types_map, dict) and storage in types_map:
+            return types_map[storage]
+    helper = _storage_helper()
+    if helper is not None:
+        get_type = getattr(helper, "get_storage_type", None)
+        if callable(get_type):
+            resolved = get_type(storage)
+            if resolved:
+                return resolved
+        get_storage = getattr(helper, "get_storage", None)
+        if callable(get_storage):
+            conf = get_storage(storage)
+            if conf and getattr(conf, "type", None):
+                return conf.type
+    return storage
+
+
+def _is_u115_storage(storage, checkpoint=None):
+    return _storage_type(storage, checkpoint) == "u115"
+
+
+def _same_u115_storage(left, right, checkpoint=None):
+    if not left or not right:
+        return False
+    if not (_is_u115_storage(left, checkpoint) and _is_u115_storage(right, checkpoint)):
+        return False
+    if left == right:
+        return True
+    identity = _storage_identity(checkpoint)
+    if identity:
+        refs = identity.get("references")
+        if isinstance(refs, dict):
+            return refs.get(left, left) == refs.get(right, right)
+    helper = _storage_helper()
+    if helper is not None:
+        is_same = getattr(helper, "is_same_storage", None)
+        if callable(is_same):
+            return bool(is_same(left, right))
+    return False
+
+
 class InstantWaitEngine:
     """Maintain a direct-upload queue with native V3 final settlement."""
 
@@ -58,21 +126,32 @@ class InstantWaitEngine:
         self.native_lock = threading.Condition()
         self.native_active = 0
         self._u115 = None
+        self._u115_backends = {}
         self._client = None
         self._client_lock = threading.Lock()
         self.extensions = {e.strip().lower().lstrip(".") for e in config["extensions"].split(",") if e.strip()}
 
-    def _backend(self):
-        self._u115 = U115Pan()
-        return self._u115
+    def _backend(self, target_storage="u115"):
+        storage_id = target_storage or "u115"
+        if storage_id == "u115":
+            backend = U115Pan()
+        else:
+            try:
+                backend = U115Pan(storage_id)
+            except TypeError:
+                backend = U115Pan()
+        self._u115 = backend
+        self._u115_backends[storage_id] = backend
+        return backend
 
-    def _open_api(self):
+    def _open_api(self, target_storage="u115"):
         import httpx
+        storage_id = target_storage or "u115"
         with self._client_lock:
             if self._client is None:
                 self._client = httpx.Client(timeout=30, follow_redirects=False)
             client = self._client
-        return OpenAPI(self._backend(), FileItem, self.stop_event, client, False)
+        return OpenAPI(self._backend(storage_id), FileItem, self.stop_event, client, False, storage=storage_id)
 
     def log_task(self, row, event, level="info", **details):
         """Correlate all queue transitions with the original native history ID."""
@@ -139,7 +218,8 @@ class InstantWaitEngine:
             proxy = getattr(engine.context, "prepared_storage", None)
             if proxy is None:
                 return original_cleanup(chain, fileitem)
-            if fileitem.storage != "u115":
+            expected_storage = getattr(proxy, "storage", None) or "u115"
+            if not _same_u115_storage(fileitem.storage, expected_storage):
                 raise PauseTask("旧目标存储不一致，拒绝自动清理")
             current = proxy.api.get_item(fileitem.path)
             return True if current is None else proxy.delete(current)
@@ -248,37 +328,42 @@ class InstantWaitEngine:
     def in_scope(self, task, checkpoint):
         """Only gate local video files in a single-file native u115 copy/move plan."""
         return (not task.preview and not checkpoint.skip_reason and not checkpoint.rejection_error
-                and task.fileitem.storage == "local" and checkpoint.target_storage == "u115"
+                and task.fileitem.storage == "local" and _is_u115_storage(checkpoint.target_storage, checkpoint)
                 and Path(task.fileitem.path).suffix.lower().lstrip(".") in self.extensions)
 
     def gate(self, task, checkpoint, source_oper, target_oper, runner, original):
         """Leave a native durable failure until a verified final file is ready."""
         if task.fileitem.type != "file" or checkpoint.resolved_transfer_type not in ("copy", "move") or len(checkpoint.items) != 1:
             return TransferInfo(success=False, fileitem=task.fileitem, message="秒传等待只支持单视频文件的复制或移动整理")
+        target_storage = checkpoint.target_storage or "u115"
         # V3 selection returns None when no plugin supplies a storage operator;
         # the filemanager normally resolves built-ins later, after this gate.
         if source_oper is None:
             source_oper = LocalStorage()
         if target_oper is None:
-            target_oper = U115Pan()
+            target_oper = self._backend(target_storage)
         if not isinstance(source_oper, LocalStorage) or not isinstance(target_oper, U115Pan):
             return TransferInfo(success=False, fileitem=task.fileitem, message="其他插件已接管存储，无法安全接管秒传等待")
         if not task.admission_task_id or runner is None:
             return TransferInfo(success=False, fileitem=task.fileitem, message="缺少 V3 持久整理身份，未执行上传")
         cleanup = checkpoint.planning_input.options.get("cleanup_dest_fileitem")
-        if cleanup and (cleanup.get("type") != "file" or cleanup.get("storage") != "u115"):
+        if cleanup and (cleanup.get("type") != "file" or not _same_u115_storage(cleanup.get("storage"), target_storage, checkpoint)):
             return TransferInfo(success=False, fileitem=task.fileitem, message="不支持自动替换旧目录，请先在 V3 人工处理旧目标")
         row = self.store.active_for(source_key(task.fileitem))
         created = False
         if row is None:
             payload = {"layout": "direct", "host_generation": 3, "native_task_id": task.admission_task_id,
                    "task": {"fileitem": task.fileitem.model_dump(mode="json")},
+                   "target_storage": target_storage,
                    "final_path": checkpoint.final_target_path, "mode": checkpoint.resolved_transfer_type,
                    "source_initial": fingerprint(task.fileitem.path), "wait_since": time.time()}
             row, created = self.store.enqueue(source_key(task.fileitem), payload)
         self.context.native_job = row["id"]
         self.live_tasks[row["id"]] = task
-        if row["payload"].get("native_task_id") != task.admission_task_id or row["payload"]["final_path"] != checkpoint.final_target_path:
+        row_storage = row["payload"].get("target_storage") or "u115"
+        if (row["payload"].get("native_task_id") != task.admission_task_id
+                or row["payload"]["final_path"] != checkpoint.final_target_path
+                or not _same_u115_storage(row_storage, target_storage, checkpoint)):
             self.defer(row, "paused", "整理任务或目标发生变化，请取消旧队列后重新整理")
             return TransferInfo(success=False, fileitem=task.fileitem, message="秒传队列关联发生变化，已暂停")
         if row["payload"].get("layout") != "direct":
@@ -286,11 +371,12 @@ class InstantWaitEngine:
             return TransferInfo(success=False, fileitem=task.fileitem, message="旧版暂存任务已暂停")
         if (not row["payload"].get("prepared") and not row["payload"].get("native_plan")
                 and not row["payload"].get("write_intent")):
-            api = self._open_api()
+            api = self._open_api(target_storage)
             try:
                 self.check_source(row)
                 planner = NativePlanStorage(api, self.store, row, FileItem,
-                                            checkpoint.planning_input.source_fileitem)
+                                            checkpoint.planning_input.source_fileitem,
+                                            target_storage=target_storage)
                 self.context.prepared_storage = planner
                 try:
                     planned = original(self.chain, task, checkpoint,
@@ -305,6 +391,7 @@ class InstantWaitEngine:
                     self.store.update(row["id"], state="failed", message=message)
                     return planned or TransferInfo(success=False, fileitem=task.fileitem, message=message)
                 data = row["payload"]
+                data["target_storage"] = target_storage
                 data["native_plan"] = True
                 data["native_deletions"] = [{"item": item.model_dump(mode="json")} for item in planner.deletions]
                 self.store.update(row["id"], payload=data)
@@ -322,11 +409,11 @@ class InstantWaitEngine:
             if created:
                 self.log_task(row, "任务入队", 原因=WAIT_MESSAGE)
             return TransferInfo(success=False, fileitem=task.fileitem, transfer_type=checkpoint.resolved_transfer_type,
-                                target_item=FileItem(storage="u115", type="file", path=checkpoint.final_target_path),
+                                target_item=FileItem(storage=target_storage, type="file", path=checkpoint.final_target_path),
                                 message=WAIT_MESSAGE, need_notify=False)
         if row["state"] != "finalizing":
             return TransferInfo(success=False, fileitem=task.fileitem, message="已暂停，需在插件中手动恢复整理")
-        api = self._open_api()
+        api = self._open_api(target_storage)
         try:
             data = row["payload"]
             item = resolve_target(api, data)
@@ -341,7 +428,8 @@ class InstantWaitEngine:
             if not (data.get("committed") and data["mode"] == "move" and visible
                     and str(visible.get("file_id")) == str(data["remote_id"])):
                 self.check_source(row)
-            proxy = DirectStorage(api, self.store, row, data["final_path"], item, data["hashes"])
+            proxy = DirectStorage(api, self.store, row, data["final_path"], item, data["hashes"],
+                                  target_storage=target_storage)
             self.context.prepared_storage = proxy
             try:
                 info = original(self.chain, task, checkpoint, source_oper=source_oper, target_oper=proxy,
@@ -378,7 +466,7 @@ class InstantWaitEngine:
         path = Path(data["task"]["fileitem"]["path"])
         if path.exists():
             data["source_initial"] = check_source(path, data["source_initial"], self.stop_event, data["hashes"])
-        api = self._open_api()
+        api = self._open_api(data.get("target_storage") or "u115")
         try:
             item = resolve_target(api, data)
             if not item:
@@ -411,10 +499,34 @@ class InstantWaitEngine:
             else:
                 self.store.update(row["id"], state="paused", message="原 V3 整理记录或持久任务不存在，请核对后重新整理")
 
-    def _cooldown_deadline(self):
-        raw_until = getattr(self._backend(), "_limit_until", 0)
-        limit_until = float(raw_until) if isinstance(raw_until, (int, float)) else 0.0
-        return max(limit_until, cooldown_until())
+    def _cooldown_deadline(self, target_storage=None):
+        deadlines = [cooldown_until()]
+        backends = []
+        if target_storage:
+            backends.append(self._backend(target_storage))
+        elif self._u115_backends:
+            backends.extend(self._u115_backends.values())
+        else:
+            helper = _storage_helper()
+            configured = []
+            if helper is not None and callable(getattr(helper, "get_storagies", None)):
+                try:
+                    configured = [
+                        item.id for item in (helper.get_storagies() or [])
+                        if getattr(item, "type", None) == "u115" and getattr(item, "id", None)
+                    ]
+                except Exception:
+                    configured = []
+            if configured:
+                for sid in configured:
+                    backends.append(self._backend(sid))
+            else:
+                backends.append(self._backend())
+        for backend in backends:
+            raw_until = getattr(backend, "_limit_until", 0)
+            if isinstance(raw_until, (int, float)):
+                deadlines.append(float(raw_until))
+        return max(deadlines)
 
     def active_cooldown_until(self):
         """Return active 115 risk-control cooldown timestamp for UI visibility, or 0."""
@@ -483,7 +595,7 @@ class InstantWaitEngine:
                 if data["hashes"]["fingerprint"] != data["source_initial"]:
                     raise PauseTask("源文件在计算哈希前发生变化")
                 self.store.update(key, payload=data)
-            api = self._open_api()
+            api = self._open_api(data.get("target_storage") or "u115")
             apply_native_deletions(api, self.store, self.store.get(key), FileItem, only_same_path=True)
             data = self.store.get(key)["payload"]
             item = prepare_direct(api, self.store, self.store.get(key), path, data, force,
@@ -704,6 +816,7 @@ class InstantWaitEngine:
         if client is not None:
             client.close()
         self._u115 = None
+        self._u115_backends.clear()
         return True
 
 

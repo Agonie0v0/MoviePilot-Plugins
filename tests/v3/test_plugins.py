@@ -786,6 +786,117 @@ def test_v3_expired_upload_token_does_not_exhaust_upload_retry_budget(h, task):
     assert h.api.uploads == 1
 
 
+@pytest.mark.parametrize("mode", ["copy", "move"])
+@pytest.mark.parametrize("overwrite_mode", ["always", "latest"])
+def test_v33_storage_instance_id_is_intercepted_planned_and_finalized(h, tmp_path, mode, overwrite_mode):
+    storage_id = "st_0123456789abcdef0123456789abcdef"
+    h.storages = [
+        NS(id="local", type="local", name="本地"),
+        NS(id=storage_id, type="u115", name="115主账号"),
+    ]
+    identity = {
+        "version": 1,
+        "references": {"local": "local", "u115": storage_id, storage_id: storage_id},
+        "types": {"local": "local", "u115": "u115", storage_id: "u115"},
+    }
+    src = tmp_path / "source_v33.mkv"
+    src.write_bytes(b"v33-multi-instance")
+    cleanup_old = h.FileItem(storage=storage_id, type="file", fileid="777",
+                             path="/library/Old.mkv", name="Old.mkv", extension="mkv", size=10)
+    h.api.storage = storage_id
+    h.api.files["777"] = cleanup_old
+    h.api.files["999"] = h.FileItem(storage=storage_id, type="file", fileid="999",
+                                    path="/library/Film.mkv", name="Film.mkv", extension="mkv", size=10)
+    task = h.task(src, mode=mode, cleanup=cleanup_old.model_dump(mode="json"),
+                  target_storage=storage_id, storage_identity=identity)
+    task.plan_checkpoint.overwrite_mode = overwrite_mode
+
+    row = h.enter(task)
+    assert row["state"] == "queued"
+    assert row["payload"]["target_storage"] == storage_id
+    assert row["payload"]["native_plan"] is True
+    assert h.api.deletes == []
+
+    h.api.hit = True
+    h.engine.execute(h.engine.store.claim())
+    assert h.engine.store.get(row["id"])["state"] == "finalizing"
+    h.Chain()._TransferChain__handle_transfer(task)
+
+    assert h.engine.store.get(row["id"])["state"] == "completed"
+    history = h.history.get(row["history_id"])
+    assert history.status is True
+    assert history.dest_fileitem["storage"] == storage_id
+    assert Path(src).exists() == (mode == "copy")
+    assert "777" in h.api.deletes and "999" in h.api.deletes
+    assert storage_id in h.engine._u115_backends
+    assert h.engine._u115_backends[storage_id].storage == storage_id
+
+
+def test_v33_non_u115_storage_instance_is_not_intercepted(h, tmp_path):
+    h.storages = [
+        NS(id="local", type="local", name="本地"),
+        NS(id="st_alipan_0001", type="alipan", name="阿里云盘"),
+    ]
+    identity = {
+        "version": 1,
+        "references": {"local": "local", "alipan": "st_alipan_0001", "st_alipan_0001": "st_alipan_0001"},
+        "types": {"local": "local", "alipan": "alipan", "st_alipan_0001": "alipan"},
+    }
+    src = tmp_path / "alipan.mkv"
+    src.write_bytes(b"alipan-content")
+    task = h.task(src, target_storage="st_alipan_0001", storage_identity=identity)
+    assert h.engine.in_scope(task, task.plan_checkpoint) is False
+
+
+def test_v33_multi_u115_instances_isolate_cleanup_and_reservation(h, tmp_path):
+    id_a, id_b = "st_u115_primary01", "st_u115_second02"
+    h.storages = [
+        NS(id="local", type="local", name="本地"),
+        NS(id=id_a, type="u115", name="115-A"),
+        NS(id=id_b, type="u115", name="115-B"),
+    ]
+    identity = {
+        "version": 1,
+        "references": {"local": "local", "u115": id_a, id_a: id_a, id_b: id_b},
+        "types": {"local": "local", "u115": "u115", id_a: "u115", id_b: "u115"},
+    }
+    assert h.bridge._is_u115_storage(id_a) is True
+    assert h.bridge._is_u115_storage(id_b) is True
+    assert h.bridge._same_u115_storage(id_a, "u115") is True
+    assert h.bridge._same_u115_storage(id_b, "u115") is False
+    assert h.bridge._same_u115_storage(id_a, id_b) is False
+
+    # Same target path on two different 115 accounts must not collide in target reservation.
+    row_a = {"id": "job-a", "payload": {"final_path": "/library/Film.mkv", "target_storage": id_a, "native_deletions": []}}
+    row_b = {"id": "job-b", "payload": {"final_path": "/library/Film.mkv", "target_storage": id_b, "native_deletions": []}}
+    h.engine.store.enqueue("local:/a.mkv", row_a["payload"])
+    h.engine.store.enqueue("local:/b.mkv", row_b["payload"])
+    real_a = h.engine.store.active_for("local:/a.mkv")
+    real_b = h.engine.store.active_for("local:/b.mkv")
+    h.remote.apply_native_deletions(h.api, h.engine.store, real_a, h.FileItem)
+    h.remote.apply_native_deletions(h.api, h.engine.store, real_b, h.FileItem)
+
+    # Cleanup target belonging to another 115 account must be refused.
+    src = tmp_path / "mismatch.mkv"
+    src.write_bytes(b"mismatch")
+    foreign_cleanup = h.FileItem(storage=id_b, type="file", fileid="555", path="/library/Old.mkv").model_dump(mode="json")
+    task = h.task(src, cleanup=foreign_cleanup, target_storage=id_a, storage_identity=identity)
+    success, message = h.Chain()._TransferChain__handle_transfer(task)
+    assert not success and "旧目标" in message
+
+    # OpenAPI constructs FileItems with the exact instance storage ID, and cooldown discovers configured instances.
+    backend_b = h.U115(id_b)
+    backend_b._limit_until = time.time() + 120
+    api_b = h.remote.OpenAPI(backend_b, h.FileItem, threading.Event(), close_client=False, storage=id_b)
+    item = api_b.item({"file_id": "42", "file_name": "Film.mkv", "file_category": "1", "size_byte": 10}, "/library/Film.mkv")
+    assert item.storage == id_b
+    assert api_b.schema == "u115"
+    assert h.plugin.P115InstantWait.supports_storage_instances is True
+    h.engine._u115_backends.clear()
+    with patch.object(h.bridge, "U115Pan", side_effect=lambda sid=None: backend_b if sid == id_b else h.U115(sid)):
+        assert h.engine._cooldown_deadline() >= backend_b._limit_until - 1
+
+
 def re_name(name, source):
     import re
     return re.search(r"\b" + re.escape(name) + r"\b", source)
