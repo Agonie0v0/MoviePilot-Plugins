@@ -1,8 +1,9 @@
 """
 阡陌居签到插件 (QmjSign)
-版本: 2.0.0 (MoviePilot V3)
+版本: 2.1.0 (MoviePilot V3)
 源自: 基于 QD 签到模板实现
 更新历史:
+- v2.1.0: 重构 V3 详情页与配置页为极简中性现代风格：修复失败长报错撑爆表格与行高异常问题，改用紧凑记录列表、纯 CSS 状态筛选、报错按需折叠与深浅主题自适应，同步优化配置页分组与密码框渲染。
 - v2.0.0: 使用 V3 插件 SDK、MessageType 通知和显式 API 输出合同，保留原配置及签到历史。
 - v1.2.7: 规范插件源自于 QD 签到模板，移除历史无关依赖与表述；优化五大核心财产指标与自适应排版。
 - v1.2.6: 修正 Discuz! 积分体系认知偏差，移除虚构且恒为空的“总积分”卡片，统一为真实的五项财产指标（铜币、威望、贡献、发书数、综合积分），优化五列自适应均分排版与通知模板。
@@ -37,6 +38,8 @@ from app.sdk.plugin import _PluginBase
 from app.sdk.logging import logger
 from app.schemas.types import MessageType as NotificationType
 from pydantic import BaseModel
+
+from .ui import build_config_form, build_page_view
 
 try:
     from app.schemas.types import EventType
@@ -152,7 +155,7 @@ class qmjsign(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/Agonie0v0/MoviePilot-Plugins/main/icons/qmj.png"
     # 插件版本
-    plugin_version = "2.0.0"
+    plugin_version = "2.1.0"
     # 插件作者
     plugin_author = "Agonie"
     # 作者主页
@@ -606,13 +609,12 @@ class qmjsign(_PluginBase):
                         f"💬 消息：{sign_dict.get('message', '—')}\n"
                         f"🪙 当日奖励：铜币 +{sign_dict.get('coins_gain', '—')} | 威望 +{sign_dict.get('prestige_gain', '—')}\n"
                         f"━━━━━━━━━━\n"
-                        f"🧧 威望红包（汇总）\n"
+                        f"🧧 财富总览\n"
                         f"🪙 铜币：{sign_dict.get('coins_total', '—')}\n"
                         f"🥇 威望：{sign_dict.get('prestige_total', '—')}\n"
                         f"🤝 贡献：{sign_dict.get('contribution_total', '—')}\n"
                         f"📚 发书数：{sign_dict.get('books_total', '—')}\n"
-                        f"📈 积分：{sign_dict.get('credits_total', '—')}\n"
-                        f"🏆 总积分：{sign_dict.get('credits_sum', '—')}\n"
+                        f"📈 综合积分：{sign_dict.get('credits_total', '—')}\n"
                         f"━━━━━━━━━━"
                     )
                     self.post_message(
@@ -642,7 +644,8 @@ class qmjsign(_PluginBase):
 
                     sign_dict = {
                         "date": datetime.today().strftime('%Y-%m-%d %H:%M:%S'),
-                        "status": f"签到失败: 网络超时/异常 ({check_reason})",
+                        "status": "签到失败: 网络超时/异常",
+                        "message": check_reason,
                     }
                     self._save_sign_history(sign_dict)
                     if self._notify:
@@ -695,7 +698,7 @@ class qmjsign(_PluginBase):
 
                         sign_dict = {
                             "date": datetime.today().strftime('%Y-%m-%d %H:%M:%S'),
-                            "status": f"签到失败: 自动登录失败 - {login_msg}",
+                            "status": "签到失败: 自动登录失败",
                             "message": login_msg
                         }
                         self._save_sign_history(sign_dict)
@@ -957,7 +960,8 @@ class qmjsign(_PluginBase):
             logger.error(f"签到主流程异常: {str(e)}", exc_info=True)
             sign_dict = {
                 "date": datetime.today().strftime('%Y-%m-%d %H:%M:%S'),
-                "status": f"签到失败: {str(e)}",
+                "status": "签到失败: 执行异常",
+                "message": str(e),
             }
             self._save_sign_history(sign_dict)
             if self._notify and not notification_sent:
@@ -1136,523 +1140,20 @@ class qmjsign(_PluginBase):
         return []
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
-        """构建配置表单"""
-        return [
-            {
-                'component': 'VForm',
-                'content': [
-                    # 1. 核心常驻功能开关（3等宽列均分，4+4+4=12，语义色彩明快）
-                    {
-                        'component': 'VRow',
-                        'content': [
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'sm': 4, 'md': 4},
-                                'content': [{
-                                    'component': 'VSwitch',
-                                    'props': {
-                                        'model': 'enabled',
-                                        'label': '启用自动签到',
-                                        'color': 'primary'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'sm': 4, 'md': 4},
-                                'content': [{
-                                    'component': 'VSwitch',
-                                    'props': {
-                                        'model': 'notify',
-                                        'label': '发送签到通知',
-                                        'color': 'info'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'sm': 4, 'md': 4},
-                                'content': [{
-                                    'component': 'VSwitch',
-                                    'props': {
-                                        'model': 'draw_prestige',
-                                        'label': '领取威望红包',
-                                        'color': 'success'
-                                    }
-                                }]
-                            }
-                        ]
-                    },
-                    # 2. 论坛账号与密码（6 + 6 对称网格）
-                    {
-                        'component': 'VRow',
-                        'content': [
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'username',
-                                        'label': '论坛用户名 / 账号',
-                                        'placeholder': '配置后Cookie失效将自动重新登录续期',
-                                        'prepend-inner-icon': 'mdi-account-outline'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'password',
-                                        'label': '论坛登录密码',
-                                        'type': 'password',
-                                        'placeholder': '请输入阡陌居登录密码',
-                                        'prepend-inner-icon': 'mdi-lock-outline'
-                                    }
-                                }]
-                            }
-                        ]
-                    },
-                    # 3. Discuz! 安全提问（6 + 6 对称网格）
-                    {
-                        'component': 'VRow',
-                        'content': [
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VSelect',
-                                    'props': {
-                                        'model': 'questionid',
-                                        'label': '安全提问（未设置请保持“无”）',
-                                        'items': _SECURITY_QUESTIONS,
-                                        'prepend-inner-icon': 'mdi-shield-account-outline'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'answer',
-                                        'label': '安全提问答案',
-                                        'placeholder': '若账号设置了安全提问请在此填写',
-                                        'prepend-inner-icon': 'mdi-key-variant'
-                                    }
-                                }]
-                            }
-                        ]
-                    },
-                    # 4. 站点 Cookie 独立整行（cols: 12，给长串Cookie充分呼吸空间）
-                    {
-                        'component': 'VRow',
-                        'content': [
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'cookie',
-                                        'label': '站点 Cookie (可选，填入账号密码将自动登录生成并持久化保存)',
-                                        'placeholder': '如已配置账号密码可完全留空，系统自动登录并回填保存',
-                                        'prepend-inner-icon': 'mdi-cookie-outline'
-                                    }
-                                }]
-                            }
-                        ]
-                    },
-                    # 5. 定时周期与网络代理（6 + 6 对称网格）
-                    {
-                        'component': 'VRow',
-                        'content': [
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VCronField',
-                                    'props': {
-                                        'model': 'cron',
-                                        'label': '签到周期 (Cron 表达式)'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'proxy',
-                                        'label': '网络代理（可选）',
-                                        'placeholder': '例如 http://127.0.0.1:7890，无代理请留空',
-                                        'prepend-inner-icon': 'mdi-web'
-                                    }
-                                }]
-                            }
-                        ]
-                    },
-                    # 6. 数值调节参数（4列紧凑等宽：3 + 3 + 3 + 3 = 12，解决历史天数文本框过宽问题）
-                    {
-                        'component': 'VRow',
-                        'content': [
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 6, 'sm': 3, 'md': 3},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'timeout',
-                                        'label': '网络超时(秒)',
-                                        'type': 'number',
-                                        'placeholder': '20',
-                                        'prepend-inner-icon': 'mdi-timer-outline'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 6, 'sm': 3, 'md': 3},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'max_retries',
-                                        'label': '最大重试(次)',
-                                        'type': 'number',
-                                        'placeholder': '3',
-                                        'prepend-inner-icon': 'mdi-reload'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 6, 'sm': 3, 'md': 3},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'retry_interval',
-                                        'label': '重试间隔(秒)',
-                                        'type': 'number',
-                                        'placeholder': '30',
-                                        'prepend-inner-icon': 'mdi-timer-sand'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 6, 'sm': 3, 'md': 3},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'history_days',
-                                        'label': '历史保留(天)',
-                                        'type': 'number',
-                                        'placeholder': '30',
-                                        'prepend-inner-icon': 'mdi-calendar-clock'
-                                    }
-                                }]
-                            }
-                        ]
-                    },
-                    # 7. 即时触发与维护操作（双列 6 + 6，保存时触发并自动复位）
-                    {
-                        'component': 'VRow',
-                        'content': [
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VSwitch',
-                                    'props': {
-                                        'model': 'onlyonce',
-                                        'label': '立即运行一次 (保存后后台立即执行并复位)',
-                                        'color': 'warning'
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VSwitch',
-                                    'props': {
-                                        'model': 'clear_history',
-                                        'label': '清空历史记录 (保存时立即清除并复位)',
-                                        'color': 'error'
-                                    }
-                                }]
-                            }
-                        ]
-                    },
-                    # 8. 结构化说明卡片（图文层次清晰，呼吸均匀）
-                    {
-                        'component': 'VRow',
-                        'content': [
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12},
-                                'content': [{
-                                    'component': 'VAlert',
-                                    'props': {
-                                        'type': 'info',
-                                        'variant': 'tonal',
-                                        'title': '💡 阡陌居自动签到配置与运行指南',
-                                        'style': 'white-space: pre-line;',
-                                        'text': (
-                                            '• 🔑 自动更新Cookie：配置用户名和密码后，Cookie 失效将自动登录续期并持久化回写，无需频繁手动抓包。\n'
-                                            '• 🛡️ Discuz安全提问：若论坛账号启用了安全提问，请选择相应问题并填写答案；否则请保持“无安全提问”。\n'
-                                            '• 🌐 代理与超时：网络直连 1000qm.vip 若经常波动，可在代理项填入本地代理地址并适当调大超时时间。\n'
-                                            '• ⚡ 动作开关说明：底部的“立即运行一次”与“清空历史记录”保存后将立即执行并在完成后自动复位关闭。'
-                                        )
-                                    }
-                                }]
-                            }
-                        ]
-                    }
-                ]
-            }
-        ], {
-            "enabled": False,
-            "notify": True,
-            "onlyonce": False,
-            "draw_prestige": False,
-            "username": "",
-            "password": "",
-            "questionid": "0",
-            "answer": "",
-            "cookie": "",
-            "proxy": "",
-            "timeout": 20,
-            "cron": "0 8 * * *",
-            "max_retries": 3,
-            "retry_interval": 30,
-            "history_days": 30,
-            "clear_history": False
-        }
+        """构建 V3 现代风格配置表单"""
+        return build_config_form(_SECURITY_QUESTIONS)
 
     def get_page(self) -> List[dict]:
-        """构建详情页面展示签到历史与财富概览（现代数据仪表盘风格）"""
+        """构建 V3 极简现代风格详情页面，展示财富总览与签到历史"""
         historys = self.get_data('sign_history') or []
         credits_overview = self.get_data('last_credits_overview') or {}
-
-        # 1. 账户财富汇总卡片（响应式微件网格）
-        overview_card = []
-        if credits_overview:
-            def stat_tile(label: str, key: str, color_class: str, icon: str):
-                val = credits_overview.get(key)
-                val_str = str(val) if val not in [None, 'None', ''] else '—'
-                return {
-                    'component': 'VCol',
-                    'props': {
-                        'cols': 6,
-                        'sm': 4,
-                        'style': 'flex: 1 0 0%; min-width: 140px;',
-                    },
-                    'content': [{
-                        'component': 'VCard',
-                        'props': {
-                            'variant': 'tonal',
-                            'class': 'text-center py-3 px-2 rounded-lg elevation-0',
-                        },
-                        'content': [
-                            {
-                                'component': 'div',
-                                'props': {'class': f'text-h5 font-weight-bold {color_class} mb-1'},
-                                'text': val_str
-                            },
-                            {
-                                'component': 'div',
-                                'props': {'class': 'text-caption text-medium-emphasis font-weight-medium'},
-                                'text': f"{icon} {label}"
-                            }
-                        ]
-                    }]
-                }
-
-            overview_card = [{
-                'component': 'VCard',
-                'props': {'variant': 'outlined', 'class': 'mb-4 rounded-lg'},
-                'content': [
-                    {
-                        'component': 'VCardItem',
-                        'props': {'class': 'pb-2'},
-                        'content': [
-                            {
-                                'component': 'VCardTitle',
-                                'props': {'class': 'text-subtitle-1 font-weight-bold d-flex align-center'},
-                                'text': '💰 账户财富总览'
-                            }
-                        ]
-                    },
-                    {
-                        'component': 'VCardText',
-                        'props': {'class': 'pt-0'},
-                        'content': [
-                            {
-                                'component': 'VRow',
-                                'props': {'dense': True},
-                                'content': [
-                                    stat_tile('铜币', 'coins_total', 'text-amber-darken-3', '🪙'),
-                                    stat_tile('威望', 'prestige_total', 'text-success', '🌟'),
-                                    stat_tile('贡献', 'contribution_total', 'text-cyan-darken-1', '🤝'),
-                                    stat_tile('发书数', 'books_total', 'text-blue-darken-1', '📚'),
-                                    stat_tile('综合积分', 'credits_total', 'text-deep-purple-darken-1', '👑'),
-                                ]
-                            }
-                        ]
-                    }
-                ]
-            }]
-
-        # 2. 签到历史表格数据构造
-        history_rows = []
-        if historys:
-            sorted_history = sorted(historys, key=lambda x: x.get("date", ""), reverse=True)
-            for history in sorted_history:
-                status_text = history.get("status", "未知")
-                is_success = any(k in status_text for k in ["签到成功", "已签到"])
-                status_color = "success" if is_success else "error"
-                status_icon = "mdi-check-circle-outline" if is_success else "mdi-alert-circle-outline"
-
-                # 智能格式化奖励微标
-                reward_elements = []
-                cg = history.get("coins_gain")
-                if cg and str(cg) not in ["—", "None", "", "0"]:
-                    reward_elements.append({
-                        'component': 'VChip',
-                        'props': {'size': 'x-small', 'color': 'amber-darken-2', 'variant': 'tonal', 'class': 'mr-1'},
-                        'text': f"🪙 铜币 +{cg}"
-                    })
-                pg = history.get("prestige_gain")
-                if pg and str(pg) not in ["—", "None", "", "0"]:
-                    reward_elements.append({
-                        'component': 'VChip',
-                        'props': {'size': 'x-small', 'color': 'success', 'variant': 'tonal', 'class': 'mr-1'},
-                        'text': f"🌟 威望 +{pg}"
-                    })
-                if not reward_elements:
-                    reward_elements = [{
-                        'component': 'span',
-                        'props': {'class': 'text-caption text-medium-emphasis'},
-                        'text': '日常打卡' if is_success else '—'
-                    }]
-
-                history_rows.append({
-                    'component': 'tr',
-                    'content': [
-                        {
-                            'component': 'td',
-                            'props': {'class': 'text-caption font-weight-medium text-medium-emphasis'},
-                            'text': history.get("date", "")
-                        },
-                        {
-                            'component': 'td',
-                            'content': [{
-                                'component': 'VChip',
-                                'props': {
-                                    'color': status_color,
-                                    'size': 'small',
-                                    'variant': 'tonal',
-                                    'prepend-icon': status_icon,
-                                    'class': 'font-weight-medium'
-                                },
-                                'text': status_text
-                            }]
-                        },
-                        {
-                            'component': 'td',
-                            'content': reward_elements
-                        },
-                        {
-                            'component': 'td',
-                            'props': {'class': 'text-body-2'},
-                            'text': history.get('message', '—')
-                        }
-                    ]
-                })
-
-        empty_state = [{
-            'component': 'tr',
-            'content': [{
-                'component': 'td',
-                'props': {'colspan': 4, 'class': 'text-center py-6'},
-                'content': [
-                    {'component': 'div', 'props': {'class': 'text-subtitle-1 text-medium-emphasis mb-1'}, 'text': '📅 暂无历史记录'},
-                    {'component': 'div', 'props': {'class': 'text-caption text-disabled'}, 'text': '系统执行自动签到或手动测试后将在此展示状态与收益'}
-                ]
-            }]
-        }]
-
-        table_card = [
-            {
-                'component': 'VCard',
-                'props': {'variant': 'outlined', 'class': 'rounded-lg'},
-                'content': [
-                    {
-                        'component': 'VCardItem',
-                        'props': {'class': 'pb-2'},
-                        'content': [
-                            {
-                                'component': 'div',
-                                'props': {'class': 'd-flex justify-space-between align-center w-100'},
-                                'content': [
-                                    {
-                                        'component': 'VCardTitle',
-                                        'props': {'class': 'text-subtitle-1 font-weight-bold pa-0'},
-                                        'text': '📊 签到历史记录'
-                                    },
-                                    {
-                                        'component': 'VChip',
-                                        'props': {'size': 'x-small', 'variant': 'tonal', 'color': 'primary'},
-                                        'text': f"共 {len(historys)} 条记录"
-                                    }
-                                ]
-                            }
-                        ]
-                    },
-                    {
-                        'component': 'VCardText',
-                        'props': {'class': 'pt-0'},
-                        'content': [
-                            {
-                                'component': 'VTable',
-                                'props': {'hover': True, 'density': 'comfortable', 'class': 'rounded-lg'},
-                                'content': [
-                                    {
-                                        'component': 'thead',
-                                        'content': [{
-                                            'component': 'tr',
-                                            'content': [
-                                                {'component': 'th', 'props': {'class': 'text-caption font-weight-bold text-medium-emphasis', 'style': 'width: 170px;'}, 'text': '执行时间'},
-                                                {'component': 'th', 'props': {'class': 'text-caption font-weight-bold text-medium-emphasis', 'style': 'width: 110px;'}, 'text': '状态'},
-                                                {'component': 'th', 'props': {'class': 'text-caption font-weight-bold text-medium-emphasis', 'style': 'width: 180px;'}, 'text': '获取奖励'},
-                                                {'component': 'th', 'props': {'class': 'text-caption font-weight-bold text-medium-emphasis'}, 'text': '状态描述与反馈'}
-                                            ]
-                                        }]
-                                    },
-                                    {
-                                        'component': 'tbody',
-                                        'content': history_rows if history_rows else empty_state
-                                    }
-                                ]
-                            },
-                            {
-                                'component': 'div',
-                                'props': {'class': 'text-caption text-disabled text-right mt-2'},
-                                'text': '💡 提示：如需清空历史记录，可在插件设置中勾选【清空历史记录】并点击保存，或发送命令 /qmjsign_clear'
-                            }
-                        ]
-                    }
-                ]
-            }
-        ]
-
-        return overview_card + table_card
+        return build_page_view(
+            historys=historys,
+            credits_overview=credits_overview,
+            enabled=self._enabled,
+            cron=self._cron,
+            history_days=self._history_days,
+        )
 
     def stop_service(self):
         """停止服务"""

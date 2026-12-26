@@ -3,7 +3,7 @@
     "name": "阡陌居签到",
     "description": "自动完成阡陌居每日签到与威望红包，支持账号密码自动登录更新Cookie、失败重试与历史记录",
     "labels": "签到,阡陌居,论坛,PT",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "icon": "https://raw.githubusercontent.com/Agonie0v0/MoviePilot-Plugins/main/icons/qmj.png",
     "author": "Agonie",
     "github": "Agonie0v0/MoviePilot-Plugins",
@@ -11,6 +11,7 @@
     "level": 1,
     "v2": false,
     "history": {
+      "v2.1.0": "重构 V3 详情页与配置页为极简中性现代风格：修复超长失败日志撑爆表格与行高异常，改用紧凑记录列表、纯 CSS 状态筛选、报错按需折叠与深浅主题自适应，并修复配置页密码框渲染。",
       "v2.0.0": "适配 MoviePilot V3 SDK、MessageType 通知和显式 API 返回合同，保留原配置和签到历史",
       "v1.2.7": "规范插件溯源说明（源自 QD 签到模板），移除历史无关依赖与表述；完善五大核心财产指标与自适应排版。",
       "v1.2.6": "修正 Discuz! 积分体系认知偏差，移除虚构且恒为空的“总积分”卡片，统一为真实的五项核心财产指标（铜币、威望、贡献、发书数、综合积分），优化五列自适应均分排版与通知模板。",
